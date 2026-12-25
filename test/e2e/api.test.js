@@ -837,10 +837,84 @@ describe("API", () => {
       tests.forEach((test) => {
         const headers = { host: test };
 
-        if (!server.checkHeader(headers, "host")) {
+        if (!server.checkHeader(headers, "host", true)) {
           throw new Error("Validation didn't pass");
         }
       });
+    });
+
+    // Mirrors the check the hot socket (and `ws: true` proxies) run on upgrade.
+    const isWebSocketAllowed = (server, headers) =>
+      server.checkHeader(headers, "host", true) &&
+      server.checkHeader(headers, "origin", server.isSameOrigin(headers)) &&
+      server.isOriginAllowed(headers);
+
+    it("should take only a scheme ending in `-extension` for a browser extension", () => {
+      const compiler = webpack(config);
+      const server = new Server({}, compiler);
+
+      for (const origin of [
+        "chrome-extension://abcdef",
+        "moz-extension://abcdef",
+        "safari-web-extension://abcdef",
+      ]) {
+        expect(
+          isWebSocketAllowed(server, { host: "localhost:8080", origin })
+        ).toBe(true);
+      }
+
+      for (const origin of [
+        "http://name-extension:8000",
+        "https://name-extension:8443",
+        "http://a.b-extension:80",
+      ]) {
+        expect(
+          isWebSocketAllowed(server, { host: "localhost:8080", origin })
+        ).toBe(false);
+        expect(server.checkHeader({ origin }, "origin", false)).toBe(false);
+      }
+    });
+
+    it('should take the "option.client.webSocketURL" hostname for a host, not for an origin to trust', () => {
+      const compiler = webpack(config);
+      const server = new Server(
+        { client: { webSocketURL: { hostname: "dev.example" } } },
+        compiler
+      );
+
+      // A cross-origin page whose origin is the `webSocketURL` hostname
+      expect(
+        isWebSocketAllowed(server, {
+          host: "localhost:8080",
+          origin: "http://dev.example:8080",
+        })
+      ).toBe(false);
+      expect(
+        server.checkHeader(
+          { host: "localhost:8080", origin: "http://dev.example:8080" },
+          "origin",
+          false
+        )
+      ).toBe(false);
+
+      // The page served under the `webSocketURL` hostname itself
+      expect(
+        isWebSocketAllowed(server, {
+          host: "dev.example:8080",
+          origin: "http://dev.example:8080",
+        })
+      ).toBe(true);
+      expect(
+        server.checkHeader({ host: "dev.example:8080" }, "host", true)
+      ).toBe(true);
+
+      // Another page pointed at the `webSocketURL` hostname
+      expect(
+        isWebSocketAllowed(server, {
+          host: "dev.example:8080",
+          origin: "http://evil.example",
+        })
+      ).toBe(false);
     });
 
     it('should allow URLs with scheme for checking origin when the "option.client.webSocketURL" is object', async () => {
@@ -886,9 +960,19 @@ describe("API", () => {
         waitUntil: "networkidle0",
       });
 
-      if (!server.checkHeader(headers, "origin")) {
-        throw new Error("Validation didn't fail");
-      }
+      // The hostname a client connects to is a `Host` this server answers
+      // to, not an origin it trusts: only its own page (Origin hostname equal
+      // to the Host) is let in.
+      expect(server.checkHeader({ host: "test.host" }, "host", true)).toBe(
+        true
+      );
+      expect(server.checkHeader(headers, "origin")).toBe(false);
+      expect(
+        server.checkHeader(
+          { origin: "https://test.host", host: "test.host" },
+          "origin"
+        )
+      ).toBe(true);
 
       expect(webSocketRequests[0].url).toMatchSnapshot("web socket URL");
 
