@@ -81,6 +81,8 @@ const listOfTests = {
   "setup-middlewares-option": 1,
   "options-request-response": 2,
   "allowed-origins": 1,
+  "cross-origin-request": 2,
+  "cross-origin-request-server": 1,
 };
 
 let startPort = 8089;
