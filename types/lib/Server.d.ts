@@ -3492,6 +3492,30 @@ declare class Server {
    */
   private isOriginAllowed;
   /**
+   * Determines whether a request was initiated from the dev server's own
+   * origin, to reject cross-site request forgery on state-changing endpoints.
+   * @private
+   * @param {Request} req request
+   * @returns {boolean} true when the request can be trusted as same-origin
+   */
+  private isSameOriginRequest;
+  /**
+   * A request to open the editor that carries neither `Sec-Fetch-Site` nor
+   * `Origin` says nothing of the page that sent it, and a browser sends
+   * neither for a page that is not a secure context - any `http:` one but
+   * `localhost`'s. So one the server is reached by another name for - an
+   * address on the network - must show the page it came from: the overlay's
+   * `fetch` sends its own `Referer`. Without this, any `http:` page could have
+   * the developer's editor open a file of its choosing, by loading the
+   * endpoint as an image. Through `localhost` it is let in as before: browsers
+   * send `Sec-Fetch-Site` there, so it comes from a client that is not a
+   * browser.
+   * @private
+   * @param {Request} req request
+   * @returns {boolean} true when it can be trusted to come from this server's own page
+   */
+  private isEditorRequestFromThisPage;
+  /**
    * @param {ClientConnection[]} clients
    * @param {string} type
    * @param {any} [data]

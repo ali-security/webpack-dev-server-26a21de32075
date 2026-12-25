@@ -7,6 +7,10 @@ const Server = require("../../lib/Server");
 const config = require("../fixtures/client-config/webpack.config");
 const port = require("../ports-map")["cross-origin-request-server"];
 
+jest.mock("launch-editor", () => jest.fn());
+
+const launchEditor = require("launch-editor");
+
 const staticDirectory = path.resolve(
   __dirname,
   "../fixtures/client-config/static"
@@ -434,6 +438,314 @@ describe("cross-origin request check", () => {
       expect(response.headers["cross-origin-resource-policy"]).toEqual(
         "same-origin"
       );
+    });
+  });
+
+  describe("the '/webpack-dev-server/invalidate' route", () => {
+    const blockedCombinations = [
+      ["cors", "cross-site"],
+      ["no-cors", "cross-site"],
+      ["navigate", "cross-site"],
+      ["cors", "same-site"],
+      ["no-cors", "same-site"],
+      ["navigate", "same-site"],
+      // `Sec-Fetch-Site: none` is also sent on requests another site chooses
+      // the url of, so it is not taken for same-origin.
+      ["cors", "none"],
+      ["no-cors", "none"],
+    ];
+
+    for (const [mode, site] of blockedCombinations) {
+      it(`should return 403 for "${mode}" mode and "${site}" site requests`, async () => {
+        await startServer({});
+
+        const invalidateSpy = jest.spyOn(server, "invalidate");
+
+        const response = await request(server.app)
+          .get("/webpack-dev-server/invalidate")
+          .set("Host", `localhost:${port}`)
+          .set("Sec-Fetch-Mode", mode)
+          .set("Sec-Fetch-Site", site);
+
+        expect(response.status).toEqual(403);
+        expect(response.text).toEqual("Cross-Origin request blocked");
+        expect(invalidateSpy).not.toHaveBeenCalled();
+      });
+    }
+
+    it("should return 403 for requests with a cross-origin 'origin' header without 'sec-fetch-*' headers", async () => {
+      await startServer({});
+
+      const invalidateSpy = jest.spyOn(server, "invalidate");
+
+      const response = await request(server.app)
+        .get("/webpack-dev-server/invalidate")
+        .set("Host", `localhost:${port}`)
+        .set("Origin", "http://evil.example");
+
+      expect(response.status).toEqual(403);
+      expect(response.text).toEqual("Cross-Origin request blocked");
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
+    it("should return a confirmation page instead of recompiling for a user-initiated navigation", async () => {
+      await startServer({});
+
+      const invalidateSpy = jest.spyOn(server, "invalidate");
+
+      const response = await request(server.app)
+        .get("/webpack-dev-server/invalidate")
+        .set("Host", `localhost:${port}`)
+        .set("Sec-Fetch-Mode", "navigate")
+        .set("Sec-Fetch-Site", "none");
+
+      expect(response.status).toEqual(200);
+      expect(response.headers["content-type"]).toEqual(
+        "text/html; charset=utf-8"
+      );
+      expect(response.headers["cache-control"]).toEqual("no-store");
+      expect(response.headers["content-security-policy"]).toEqual(
+        "default-src 'none'; form-action 'self'; frame-ancestors 'none'"
+      );
+      expect(response.text).toContain('<form method="get">');
+      expect(response.text).toContain("<button>Recompile</button>");
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
+    it("should return the confirmation page without a body for a HEAD navigation", async () => {
+      await startServer({});
+
+      const invalidateSpy = jest.spyOn(server, "invalidate");
+
+      const response = await request(server.app)
+        .head("/webpack-dev-server/invalidate")
+        .set("Host", `localhost:${port}`)
+        .set("Sec-Fetch-Mode", "navigate")
+        .set("Sec-Fetch-Site", "none");
+
+      expect(response.status).toEqual(200);
+      expect(response.headers["content-type"]).toEqual(
+        "text/html; charset=utf-8"
+      );
+      expect(response.text || "").toEqual("");
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
+    it("should return 403 for a 'none' site navigation that carries an 'origin' header", async () => {
+      await startServer({});
+
+      const invalidateSpy = jest.spyOn(server, "invalidate");
+
+      const response = await request(server.app)
+        .get("/webpack-dev-server/invalidate")
+        .set("Host", `localhost:${port}`)
+        .set("Origin", "http://evil.example")
+        .set("Sec-Fetch-Mode", "navigate")
+        .set("Sec-Fetch-Site", "none");
+
+      expect(response.status).toEqual(403);
+      expect(response.text).toEqual("Cross-Origin request blocked");
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
+    const allowedCombinations = [
+      ["cors", "same-origin"],
+      ["no-cors", "same-origin"],
+      ["navigate", "same-origin"],
+    ];
+
+    for (const [mode, site] of allowedCombinations) {
+      it(`should return 200 for "${mode}" mode and "${site}" site requests`, async () => {
+        await startServer({});
+
+        const invalidateSpy = jest.spyOn(server, "invalidate");
+
+        const response = await request(server.app)
+          .get("/webpack-dev-server/invalidate")
+          .set("Host", `localhost:${port}`)
+          .set("Sec-Fetch-Mode", mode)
+          .set("Sec-Fetch-Site", site);
+
+        expect(response.status).toEqual(200);
+        expect(invalidateSpy).toHaveBeenCalledTimes(1);
+      });
+    }
+
+    it("should return 200 for requests with a same-origin 'origin' header without 'sec-fetch-*' headers", async () => {
+      await startServer({});
+
+      const invalidateSpy = jest.spyOn(server, "invalidate");
+
+      const response = await request(server.app)
+        .get("/webpack-dev-server/invalidate")
+        .set("Host", `localhost:${port}`)
+        .set("Origin", `http://localhost:${port}`);
+
+      expect(response.status).toEqual(200);
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("should return 200 for requests without 'sec-fetch-*' and 'origin' headers", async () => {
+      await startServer({});
+
+      const invalidateSpy = jest.spyOn(server, "invalidate");
+
+      const response = await request(server.app)
+        .get("/webpack-dev-server/invalidate")
+        .set("Host", `localhost:${port}`);
+
+      expect(response.status).toEqual(200);
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("the '/webpack-dev-server/open-editor' route", () => {
+    beforeEach(() => {
+      launchEditor.mockClear();
+    });
+
+    const blockedCombinations = [
+      ["cors", "cross-site"],
+      ["no-cors", "cross-site"],
+      ["navigate", "cross-site"],
+      ["cors", "same-site"],
+      ["no-cors", "same-site"],
+      ["navigate", "none"],
+      ["no-cors", "none"],
+    ];
+
+    for (const [mode, site] of blockedCombinations) {
+      it(`should return 403 for "${mode}" mode and "${site}" site requests`, async () => {
+        await startServer({});
+
+        const response = await request(server.app)
+          .get("/webpack-dev-server/open-editor")
+          .query({ fileName: "./src/index.js" })
+          .set("Host", `localhost:${port}`)
+          .set("Sec-Fetch-Mode", mode)
+          .set("Sec-Fetch-Site", site);
+
+        expect(response.status).toEqual(403);
+        expect(response.text).toEqual("Cross-Origin request blocked");
+        expect(launchEditor).not.toHaveBeenCalled();
+      });
+    }
+
+    it("should return 403 for requests with a cross-origin 'origin' header without 'sec-fetch-*' headers", async () => {
+      await startServer({});
+
+      const response = await request(server.app)
+        .get("/webpack-dev-server/open-editor")
+        .query({ fileName: "./src/index.js" })
+        .set("Host", `localhost:${port}`)
+        .set("Origin", "http://evil.example");
+
+      expect(response.status).toEqual(403);
+      expect(response.text).toEqual("Cross-Origin request blocked");
+      expect(launchEditor).not.toHaveBeenCalled();
+    });
+
+    it("should open the editor for same-origin requests", async () => {
+      await startServer({});
+
+      await request(server.app)
+        .get("/webpack-dev-server/open-editor")
+        .query({ fileName: "./src/index.js" })
+        .set("Host", `localhost:${port}`)
+        .set("Sec-Fetch-Mode", "cors")
+        .set("Sec-Fetch-Site", "same-origin")
+        .expect(200);
+      await request(server.app)
+        .get("/webpack-dev-server/open-editor")
+        .query({ fileName: "./src/index.js" })
+        .set("Host", `localhost:${port}`)
+        .set("Origin", `http://localhost:${port}`)
+        .expect(200);
+
+      expect(launchEditor).toHaveBeenCalledTimes(2);
+      expect(launchEditor).toHaveBeenCalledWith("./src/index.js");
+    });
+
+    // Through a loopback name a browser sends `Sec-Fetch-Site`, so a request
+    // without it is not a page's.
+    for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+      it(`should open the editor for requests without 'sec-fetch-*' and 'origin' headers through '${host}'`, async () => {
+        await startServer({});
+
+        await request(server.app)
+          .get("/webpack-dev-server/open-editor")
+          .query({ fileName: "./src/index.js" })
+          .set("Host", `${host}:${port}`)
+          .expect(200);
+
+        expect(launchEditor).toHaveBeenCalledTimes(1);
+      });
+    }
+  });
+
+  describe("the '/webpack-dev-server/open-editor' route reached through a network address", () => {
+    const host = `192.0.2.2:${port}`;
+
+    beforeEach(() => {
+      launchEditor.mockClear();
+    });
+
+    const open = () =>
+      request(server.app)
+        .get("/webpack-dev-server/open-editor")
+        .query({ fileName: "./src/index.js" })
+        .set("Host", host);
+
+    for (const allowedHosts of ["auto", "all"]) {
+      describe(`with the '${allowedHosts}' value of the 'allowedHosts' option`, () => {
+        // An `http:` page that is not on `localhost` is not a secure context,
+        // so a browser sends it neither `Sec-Fetch-Site` nor, for an image,
+        // `Origin`.
+        it("should refuse a request that shows no page, or another one", async () => {
+          await startServer({ allowedHosts });
+
+          await open().expect(403);
+          await open().set("Referer", "http://evil.example/").expect(403);
+          await open()
+            .set("Referer", `http://${host}.evil.example/`)
+            .expect(403);
+          await open()
+            .set("Referer", `http://evil.example/${host}/`)
+            .expect(403);
+          await open()
+            .set("Referer", `file:///${host}/index.html`)
+            .expect(403);
+          await open().set("Referer", "not a url").expect(403);
+
+          expect(launchEditor).not.toHaveBeenCalled();
+        });
+
+        it("should open the editor for the server's own page, by its Referer", async () => {
+          await startServer({ allowedHosts });
+
+          await open().set("Referer", `http://${host}/app/`).expect(200);
+
+          expect(launchEditor).toHaveBeenCalledTimes(1);
+        });
+
+        it("should open the editor for a browser that sends Sec-Fetch-Site", async () => {
+          await startServer({ allowedHosts });
+
+          await open().set("Sec-Fetch-Site", "same-origin").expect(200);
+          await open().set("Sec-Fetch-Site", "cross-site").expect(403);
+
+          expect(launchEditor).toHaveBeenCalledTimes(1);
+        });
+      });
+    }
+
+    it("should refuse a cross-origin 'origin' header without 'sec-fetch-*' headers", async () => {
+      await startServer({});
+
+      await open().set("Origin", "http://evil.example").expect(403);
+      await open().set("Origin", `http://${host}`).expect(200);
+
+      expect(launchEditor).toHaveBeenCalledTimes(1);
     });
   });
 });
